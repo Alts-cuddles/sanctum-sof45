@@ -1,8 +1,8 @@
 {
   "id": "sanctum-sof45",
   "title": "Sanctum SOF-45",
-  "description": "Solo of Fortune 2045 (Interface RED Vol. 5) for Cyberpunk RED: item and DV table compendiums, ammo modifiers (High Precision, Tracer, Explosive and reminders), per-weapon Autofire DV tables (Machine Gun / Machine Pistol / SMG) with Diwako DV Display integration, and Red / White / Black Lace Humanity automation.",
-  "version": "1.0.1",
+  "description": "Solo of Fortune 2045 (Interface RED Vol. 5) for Cyberpunk RED: item and DV table compendiums, ammo modifiers (High Precision, Tracer, Explosive and reminders), per-weapon Autofire DV tables (Machine Gun / Machine Pistol / SMG) with Diwako DV Display integration, and Red / White / Black Lace Humanity automation, plus the Shotgun Automatic Control Group's 4-round Autofire.",
+  "version": "1.1.0",
   "compatibility": {
     "minimum": "12",
     "verified": "12.343"
@@ -60,5 +60,5 @@
   },
   "url": "https://github.com/Alts-cuddles/sanctum-sof45",
   "manifest": "https://github.com/Alts-cuddles/sanctum-sof45/releases/latest/download/module.json",
-  "download": "https://github.com/Alts-cuddles/sanctum-sof45/releases/download/1.0.1/sanctum-sof45.zip"
+  "download": "https://github.com/Alts-cuddles/sanctum-sof45/releases/download/1.1.0/sanctum-sof45.zip"
 }
