@@ -10,7 +10,7 @@ Solo of Fortune 2045 (Interface RED Volume 5) support for **Cyberpunk RED** on F
   - Tracer: +1 on Autofire.
   - Explosive: -2 to hit and can't make Aimed Shots. 5s count as 6s for Critical Injuries.
   - Chat reminders for Burrowing, High Velocity, Hyper Expansive, Hollow Point / Serrated, Arrowhypo and Airburst. They use the ammo loaded in the weapon, so they work even though CPR's roll cards don't show the ammo name.
-- **Shotgun Automatic Control Group**: a shotgun with the Control Group installed and slugs or shells loaded spends 4 rounds on an Autofire attack instead of 10 (SOF 2045 pg. 115). Single shots, Aimed Shots and Suppressive Fire are unchanged. A per-weapon `bulletsAutofire` flag from Sanctum CPR Hooks, if set, wins.
+- **Shotgun Automatic Control Group**: a shotgun with the Control Group installed and slugs or shells loaded spends 4 rounds on an Autofire attack instead of 10 (SOF 2045 pg. 115). Suppressive Fire spends whatever that weapon's Autofire would spend: the per-weapon `bulletsAutofire` flag from Sanctum CPR Hooks if set, else 4 with the Control Group and slugs or shells loaded, else 10. Single shots and Aimed Shots are unchanged. The `bulletsAutofire` flag, if set, wins over the Control Group's 4.
 - **Autofire DV**: an "Autofire DV Table" picker on weapons that can Autofire. It works with Diwako's DV display and posts a fallback hit/miss card.
 - **Drugs**: Humanity loss rolls for Red Lace (skipped if the character has an active Red Lace Addiction), plus the Red Lace melee crit (5s count as 6s), and for White Lace and Black Lace.
 

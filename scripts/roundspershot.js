@@ -1,5 +1,5 @@
 // ============================================
-// Sanctum SOF-45 - rounds spent by an Autofire attack with the Shotgun Automatic Control Group
+// Sanctum SOF-45 - rounds spent by an Autofire or Suppressive Fire attack with the Shotgun Automatic Control Group
 // ============================================
 // Source: Solo of Fortune 2045 (Interface RED Vol. 5) pg. 115, "Shotgun Automatic Control Group":
 //   "While loaded with slugs ... This weapon consumes 4 slugs when fired in Autofire mode."
@@ -8,6 +8,8 @@
 //    Shoulder Arms Skill."
 // In CPR 0.92.4 both of those are the Autofire attack, so: a weapon with the Shotgun Automatic Control
 // Group installed and slugs or shells loaded spends 4 rounds on an Autofire attack instead of CPR's 10.
+// Suppressive Fire spends whatever the same weapon's Autofire would consume: an explicit per-weapon
+// "bulletsAutofire" flag, else the Control Group rule's 4, else CPR's 10.
 //
 // CPR spends ammo through one method, `item.bulletConsumption(cprRoll)` (Loadable mixin); both
 // `dischargeItem()` (the real decrement) and `hasAmmo()` (the out-of-ammo check) call it, so changing only
@@ -34,18 +36,19 @@ function installed(item) {
   return ids.map((id) => items.get(id)).filter(Boolean);
 }
 
-/** True for CPR's Autofire attack roll (not Suppressive Fire). Uses the roll card template, not class names. */
+/** True for CPR's Autofire or Suppressive Fire attack roll. Uses the roll card template, not class names. */
 export function isAutofireRoll(cprRoll) {
   const card = String(cprRoll?.rollCard ?? "").toLowerCase();
-  return card.includes("autofire-rollcard") && !card.includes("suppressive");
+  return card.includes("autofire-rollcard") || card.includes("suppressive-fire-rollcard");
 }
 
-function hasExplicitAutofireAmount(item) {
-  if (typeof item?.getFlag !== "function") return false;
+/** The per-weapon Sanctum CPR Hooks "bulletsAutofire" flag (world scope): a whole number >= 1, or null if unset / invalid. */
+export function explicitAutofireAmount(item) {
+  if (typeof item?.getFlag !== "function") return null;
   const v = item.getFlag(FLAG_SCOPE, AUTOFIRE_FLAG);
-  if (v === undefined || v === null || v === "") return false;
+  if (v === undefined || v === null || v === "") return null;
   const n = Math.floor(Number(v));
-  return Number.isFinite(n) && n >= 1;
+  return Number.isFinite(n) && n >= 1 ? n : null;
 }
 
 /** Weapon has the Shotgun Automatic Control Group installed and slugs or shells loaded. */
@@ -56,11 +59,20 @@ export function hasControlGroupWithShotgunAmmo(item) {
   return list.some((i) => i.type === "ammo" && SHOTGUN_AMMO.has(norm(i.system?.variety)));
 }
 
-/** Rounds to spend, given the number CPR (and anything wrapped before us) returned for this roll. */
+/**
+ * Rounds to spend, given the number CPR (and anything wrapped before us) returned for this roll.
+ * Only CPR's own figure (10) is touched. Suppressive Fire uses whatever the same weapon's Autofire would
+ * consume: an explicit "bulletsAutofire" flag, else the Control Group rule's 4, else CPR's 10.
+ */
 export function roundsFor(item, base, cprRoll) {
   if (base !== CPR_AUTOFIRE_ROUNDS || item?.type !== "weapon") return base;
   if (!isAutofireRoll(cprRoll)) return base;
-  if (hasExplicitAutofireAmount(item)) return base;
+  const explicit = explicitAutofireAmount(item);
+  if (explicit !== null) {
+    // An explicit per-weapon "bulletsAutofire" flag wins for Autofire and Suppressive Fire alike. If CPR Hooks
+    // is installed it applies the same value, so the number is not changed again.
+    return explicit;
+  }
   return hasControlGroupWithShotgunAmmo(item) ? GROUP_ROUNDS : base;
 }
 

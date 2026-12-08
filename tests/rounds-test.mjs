@@ -76,12 +76,47 @@ await test("stock CPR with nothing special: single 1, aimed 1, autofire 10, supp
   assert.equal(w.bulletConsumption(new Autofire()), 10);
   assert.equal(w.bulletConsumption(new Suppressive()), 10);
 });
-await test("Control Group + slugs: Autofire spends 4; single, aimed and suppressive are unchanged", () => {
+await test("Control Group + slugs, no flag: Autofire and Suppressive Fire spend 4; single and aimed are unchanged", () => {
   const w = mk({ installedItems: [upgrade(), slug()] });
   assert.equal(w.bulletConsumption(new Autofire()), 4);
   assert.equal(w.bulletConsumption(new Single()), 1);
   assert.equal(w.bulletConsumption(new Aimed()), 1);
-  assert.equal(w.bulletConsumption(new Suppressive()), 10);
+  assert.equal(w.bulletConsumption(new Suppressive()), 4);
+});
+await test("Control Group + shells, no flag: Autofire and Suppressive Fire spend 4", () => {
+  const w = mk({ installedItems: [upgrade(), shell()] });
+  assert.equal(w.bulletConsumption(new Autofire()), 4);
+  assert.equal(w.bulletConsumption(new Suppressive()), 4);
+});
+await test("no Control Group, no flag (neither): Autofire and Suppressive Fire stay CPR's 10", () => {
+  for (const inst of [[], [slug()], [shell()], [upgrade()]]) {
+    const w = mk({ installedItems: inst });
+    assert.equal(w.bulletConsumption(new Autofire()), 10);
+    assert.equal(w.bulletConsumption(new Suppressive()), 10);
+  }
+});
+await test("flag set, no Control Group: Autofire and Suppressive Fire both use the flag (4, 6, 20)", () => {
+  for (const n of [4, 6, 20]) {
+    const w = mk({ flags: { world: { bulletsAutofire: n } } });
+    assert.equal(w.bulletConsumption(new Autofire()), n, `autofire ${n}`);
+    assert.equal(w.bulletConsumption(new Suppressive()), n, `suppressive ${n}`);
+    assert.equal(w.bulletConsumption(new Single()), 1);
+  }
+});
+await test("flag plus Control Group: the flag wins for Autofire and Suppressive Fire (4, 6, 20)", () => {
+  for (const n of [4, 6, 20]) for (const a of [slug, shell]) {
+    const w = mk({ installedItems: [upgrade(), a()], flags: { world: { bulletsAutofire: n } } });
+    assert.equal(w.bulletConsumption(new Autofire()), n, `autofire ${n}`);
+    assert.equal(w.bulletConsumption(new Suppressive()), n, `suppressive ${n}`);
+  }
+});
+await test("Suppressive Fire equals Autofire for every combination (property check)", () => {
+  for (const inst of [[], [slug()], [upgrade()], [upgrade(), slug()], [upgrade(), shell()]]) {
+    for (const flag of [undefined, 4, 6, 20, 10, "x", ""]) {
+      const w = mk({ installedItems: inst, flags: flag === undefined ? {} : { world: { bulletsAutofire: flag } } });
+      assert.equal(w.bulletConsumption(new Suppressive()), w.bulletConsumption(new Autofire()), `${inst.length} ${flag}`);
+    }
+  }
 });
 await test("Control Group + shells: Autofire (the Autofire-skill shell mode) spends 4", () => {
   const w = mk({ installedItems: [upgrade(), shell()] });
@@ -122,14 +157,15 @@ await test("dischargeItem spends 4 from the magazine on Autofire and clamps at 0
   await w.dischargeItem(new Autofire()); await w.dischargeItem(new Autofire());
   assert.equal(w.system.magazine.value, 0);
 });
-await test("explicit per-weapon bulletsAutofire flag (Sanctum CPR Hooks) wins over the ammo rule", () => {
-  const w = mk({ installedItems: [upgrade(), slug()], flags: { world: { bulletsAutofire: 6 } } });
-  assert.equal(w.bulletConsumption(new Autofire()), 10, "this module steps aside (value is applied by CPR Hooks if active)");
-  assert.equal(roundsFor(w, 10, new Autofire()), 10);
+await test("invalid bulletsAutofire flag values count as unset (Control Group rule then applies)", () => {
+  for (const bad of ["x", "", null, 0, -3]) {
+    const w = mk({ installedItems: [upgrade(), slug()], flags: { world: { bulletsAutofire: bad } } });
+    assert.equal(w.bulletConsumption(new Autofire()), 4, String(bad));
+    assert.equal(w.bulletConsumption(new Suppressive()), 4, String(bad));
+  }
   const x = mk({ installedItems: [upgrade(), slug()], flags: { world: { bulletsAutofire: 10 } } });
-  assert.equal(x.bulletConsumption(new Autofire()), 10, "an explicit 10 is also respected");
-  const bad = mk({ installedItems: [upgrade(), slug()], flags: { world: { bulletsAutofire: "x" } } });
-  assert.equal(bad.bulletConsumption(new Autofire()), 4, "an invalid flag counts as unset");
+  assert.equal(x.bulletConsumption(new Autofire()), 10, "an explicit 10 is respected");
+  assert.equal(x.bulletConsumption(new Suppressive()), 10);
 });
 await test("a number other than CPR's 10 (another module changed it) is left alone", () => {
   const w = mk({ installedItems: [upgrade(), slug()] });
@@ -139,7 +175,7 @@ await test("a number other than CPR's 10 (another module changed it) is left alo
 });
 await test("Autofire is recognised from the roll card, not class names (class names here are a1..e5)", () => {
   assert.equal(isAutofireRoll(new Autofire()), true);
-  assert.equal(isAutofireRoll(new Suppressive()), false);
+  assert.equal(isAutofireRoll(new Suppressive()), true);
   assert.equal(isAutofireRoll(new Single()), false);
   assert.equal(isAutofireRoll({}), false);
   assert.equal(isAutofireRoll(null), false);
@@ -195,10 +231,22 @@ if (fs.existsSync(HOOKS_SRC)) {
         : hooks.install({ itemProto: Item2.prototype, log: { warn() {} } }));
     }
     const mk2 = (extra) => new Item2(extra);
-    await test(`[${label}] no weapon flags: Control Group + slugs Autofire = 4, single = 1, suppressive = 10`, () => {
+    await test(`[${label}] no weapon flags: Control Group + slugs Autofire = 4, Suppressive Fire = 4, single = 1`, () => {
       const w = mk2({ installedItems: [upgrade(), slug()] });
       assert.equal(w.bulletConsumption(new Autofire()), 4);
       assert.equal(w.bulletConsumption(new Single()), 1);
+      assert.equal(w.bulletConsumption(new Suppressive()), 4);
+    });
+    await test(`[${label}] flag set (4, 6, 20), with and without the Control Group: Autofire = Suppressive Fire = flag`, () => {
+      for (const n of [4, 6, 20]) for (const inst of [[], [upgrade(), slug()], [upgrade(), shell()]]) {
+        const w = mk2({ installedItems: inst, flags: { world: { bulletsAutofire: n } } });
+        assert.equal(w.bulletConsumption(new Autofire()), n, `autofire ${n} ${inst.length}`);
+        assert.equal(w.bulletConsumption(new Suppressive()), n, `suppressive ${n} ${inst.length}`);
+      }
+    });
+    await test(`[${label}] neither (no flag, no Control Group): Autofire = Suppressive Fire = 10`, () => {
+      const w = mk2({});
+      assert.equal(w.bulletConsumption(new Autofire()), 10);
       assert.equal(w.bulletConsumption(new Suppressive()), 10);
     });
     await test(`[${label}] bulletsAutofire=6 flag wins: Autofire = 6, suppressive = 6 (CPR Hooks rule), single unchanged`, () => {
