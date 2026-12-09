@@ -1,33 +1,54 @@
 // ============================================
-// Sanctum SOF-45 - rounds spent by an Autofire or Suppressive Fire attack with the Shotgun Automatic Control Group
+// Sanctum SOF-45 - rounds spent per shot (single, Aimed, Autofire, Suppressive Fire, Tech charged)
 // ============================================
-// Source: Solo of Fortune 2045 (Interface RED Vol. 5) pg. 115, "Shotgun Automatic Control Group":
+// The same feature as Sanctum CPR Hooks 1.7.x "Rounds per shot", with the same weapon flags, so data is shared:
+//   world.bulletsSingle    rounds per single / Aimed shot                  (unset = CPR: 1)
+//   world.bulletsAutofire  rounds per Autofire attack (Suppressive Fire    (unset = CPR: 10, or 4 with the
+//                          uses the same number)                            Shotgun Automatic Control Group)
+//   world.bulletsCharged   rounds per Tech charged shot                    (unset = the single-shot number)
+// A shot is "charged" when the weapon has the Tech rebuild flag (world.isTechWeapon) and its Charged toggle
+// (world.isCharged) is on, exactly as CPR Hooks reads Sanctum Tech Power. Invalid values count as unset.
+//
+// Plus the SOF 2045 rule, source pg. 115, "Shotgun Automatic Control Group":
 //   "While loaded with slugs ... This weapon consumes 4 slugs when fired in Autofire mode."
 //   "While loaded with shells, when using the Shotgun Shell alternate firing mode the user can choose
 //    to consume 4 shotgun shells instead of 1 and attack using the Autofire Skill instead of the
 //    Shoulder Arms Skill."
-// In CPR 0.92.4 both of those are the Autofire attack, so: a weapon with the Shotgun Automatic Control
-// Group installed and slugs or shells loaded spends 4 rounds on an Autofire attack instead of CPR's 10.
-// Suppressive Fire spends whatever the same weapon's Autofire would consume: an explicit per-weapon
-// "bulletsAutofire" flag, else the Control Group rule's 4, else CPR's 10.
+// In CPR 0.92.4 both of those are the Autofire attack, so a weapon with the Control Group installed and slugs or
+// shells loaded spends 4 rounds on Autofire instead of CPR's 10. Suppressive Fire spends whatever the same
+// weapon's Autofire would. Precedence for Autofire / Suppressive Fire: the weapon's own bulletsAutofire flag,
+// else the Control Group's 4, else CPR's 10.
 //
-// CPR spends ammo through one method, `item.bulletConsumption(cprRoll)` (Loadable mixin); both
-// `dischargeItem()` (the real decrement) and `hasAmmo()` (the out-of-ammo check) call it, so changing only
-// that number keeps CPR's whole ammo flow. The mixin methods are assigned onto each item instance every
-// time it prepares data (CPRItem.prepareDerivedData -> loadMixins), so the wrap goes on loadMixins.
+// CPR spends ammo through one method, `item.bulletConsumption(cprRoll)` (Loadable mixin): 10 for Autofire and
+// Suppressive Fire, 1 for everything else. Both `dischargeItem()` (the real magazine decrement) and `hasAmmo()`
+// (the out-of-ammo check) call it, so changing only that number keeps CPR's whole ammo flow. The mixin methods are
+// assigned onto each item instance every time it prepares data (CPRItem.prepareDerivedData -> loadMixins), so the
+// wrap goes on loadMixins.
 //
-// Works on its own or next to Sanctum CPR Hooks' rounds per shot: a per-weapon "bulletsAutofire" flag
-// (world scope), if set, is an explicit number for that weapon and always wins over this rule. Only CPR's
-// own autofire figure (10) is replaced; any other number (another module already changed it) is left alone.
+// Next to Sanctum CPR Hooks (1.7.x): when Hooks' own bulletConsumption wrap is on the weapon, Hooks owns the
+// flag numbers (single / Autofire / charged) and this module does NOT apply them, so nothing is counted twice,
+// in either install order. It only adds the Control Group's 4, and only where no bulletsAutofire flag is set.
+// Without CPR Hooks this module applies the flags itself.
 
 export const FLAG_SCOPE = "world";
 export const AUTOFIRE_FLAG = "bulletsAutofire";
+export const FLAG = { single: "bulletsSingle", autofire: "bulletsAutofire", charged: "bulletsCharged" };
+export const CPR_SINGLE_ROUNDS = 1;
 export const CPR_AUTOFIRE_ROUNDS = 10;
 export const GROUP_ROUNDS = 4;
+// Sanctum CPR Hooks 1.7.x marks its own bulletConsumption wrap with this property (scripts/bulletspershot.js).
+const HOOKS_MARK = "__sanctumBullets";
 const GROUP_KEY = "shotgunautomaticcontrolgroup";
 const SHOTGUN_AMMO = new Set(["shotgunslug", "shotgunshell"]);
 
 const norm = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+
+/** A whole number >= 1, or null (empty / invalid means "use CPR's number"). Same as CPR Hooks' parseCount. */
+export function parseCount(value) {
+  if (value === undefined || value === null || value === "") return null;
+  const n = Math.floor(Number(value));
+  return Number.isFinite(n) && n >= 1 ? n : null;
+}
 
 function installed(item) {
   const ids = item?.system?.installedItems?.list;
@@ -42,13 +63,10 @@ export function isAutofireRoll(cprRoll) {
   return card.includes("autofire-rollcard") || card.includes("suppressive-fire-rollcard");
 }
 
-/** The per-weapon Sanctum CPR Hooks "bulletsAutofire" flag (world scope): a whole number >= 1, or null if unset / invalid. */
+/** The per-weapon "bulletsAutofire" flag (world scope): a whole number >= 1, or null if unset / invalid. */
 export function explicitAutofireAmount(item) {
   if (typeof item?.getFlag !== "function") return null;
-  const v = item.getFlag(FLAG_SCOPE, AUTOFIRE_FLAG);
-  if (v === undefined || v === null || v === "") return null;
-  const n = Math.floor(Number(v));
-  return Number.isFinite(n) && n >= 1 ? n : null;
+  return parseCount(item.getFlag(FLAG_SCOPE, AUTOFIRE_FLAG));
 }
 
 /** Weapon has the Shotgun Automatic Control Group installed and slugs or shells loaded. */
@@ -60,20 +78,47 @@ export function hasControlGroupWithShotgunAmmo(item) {
 }
 
 /**
- * Rounds to spend, given the number CPR (and anything wrapped before us) returned for this roll.
- * Only CPR's own figure (10) is touched. Suppressive Fire uses whatever the same weapon's Autofire would
- * consume: an explicit "bulletsAutofire" flag, else the Control Group rule's 4, else CPR's 10.
+ * True when Sanctum CPR Hooks' own rounds-per-shot wrap is on this weapon's bulletConsumption (anywhere in the
+ * wrap chain, so it works whichever module installed first). Hooks marks its wrap `__sanctumBullets` and keeps the
+ * function it wraps in `__sanctumOriginal`; this module's wrap keeps its inner function in `__sanctumSof45Original`.
  */
-export function roundsFor(item, base, cprRoll) {
-  if (base !== CPR_AUTOFIRE_ROUNDS || item?.type !== "weapon") return base;
-  if (!isAutofireRoll(cprRoll)) return base;
-  const explicit = explicitAutofireAmount(item);
-  if (explicit !== null) {
-    // An explicit per-weapon "bulletsAutofire" flag wins for Autofire and Suppressive Fire alike. If CPR Hooks
-    // is installed it applies the same value, so the number is not changed again.
-    return explicit;
+export function hooksRoundsActive(item) {
+  let fn = item?.bulletConsumption;
+  for (let guard = 0; typeof fn === "function" && guard < 16; guard += 1) {
+    if (fn[HOOKS_MARK]) return true;
+    fn = fn.__sanctumOriginal ?? fn.__sanctumSof45Original;
   }
-  return hasControlGroupWithShotgunAmmo(item) ? GROUP_ROUNDS : base;
+  return false;
+}
+
+/**
+ * Rounds to spend, given the number CPR (and anything wrapped before us) returned for this roll.
+ * Only CPR's own figures are replaced: 10 for an Autofire / Suppressive Fire roll, 1 for any other roll.
+ * Any other number (another module already changed it) is returned unchanged.
+ * @param {object} [opts]
+ * @param {boolean} [opts.hooks] force "CPR Hooks owns the flag numbers" on/off (default: detect from the item)
+ */
+export function roundsFor(item, base, cprRoll, opts = {}) {
+  if (item?.type !== "weapon" || typeof item?.getFlag !== "function") return base;
+  const hooks = opts.hooks ?? hooksRoundsActive(item);
+  const read = (key) => parseCount(item.getFlag(FLAG_SCOPE, key));
+
+  if (base === CPR_AUTOFIRE_ROUNDS) {
+    // Autofire / Suppressive Fire (CPR returns 10 only for those two).
+    const explicit = read(FLAG.autofire);
+    // An explicit bulletsAutofire flag wins over the Control Group's 4 and over CPR's 10, for Autofire and
+    // Suppressive Fire alike. With CPR Hooks on it applies that number itself, so it is not changed again here.
+    if (explicit !== null) return hooks ? base : explicit;
+    if (!isAutofireRoll(cprRoll)) return base;
+    return hasControlGroupWithShotgunAmmo(item) ? GROUP_ROUNDS : base;
+  }
+
+  if (base === CPR_SINGLE_ROUNDS && !hooks && !isAutofireRoll(cprRoll)) {
+    // Single and Aimed shots. A charged Tech shot uses bulletsCharged if set, else the single-shot number.
+    const charged = !!item.getFlag(FLAG_SCOPE, "isTechWeapon") && !!item.getFlag(FLAG_SCOPE, "isCharged");
+    return (charged ? read(FLAG.charged) : null) ?? read(FLAG.single) ?? base;
+  }
+  return base;
 }
 
 const WRAP_MARK = "__sanctumSof45Rounds";

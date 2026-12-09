@@ -6,7 +6,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import assert from "node:assert/strict";
-import { install, roundsFor, isAutofireRoll, hasControlGroupWithShotgunAmmo } from "../scripts/roundspershot.js";
+import { install, roundsFor, isAutofireRoll, hasControlGroupWithShotgunAmmo, parseCount, hooksRoundsActive } from "../scripts/roundspershot.js";
 
 const CPR_SRC = process.env.CPR_SRC || "/workspace/cpr-study/fvtt-cpr-core-v0.92.4/src/modules";
 const HOOKS_SRC = process.env.HOOKS_SRC || "/workspace/sanctum-cpr-hooks-work/scripts/bulletspershot.js";
@@ -211,6 +211,115 @@ await test("a throwing item lookup falls back to the previous amount", () => {
   w.actor.items = { get() { throw new Error("nope"); } };
   assert.equal(w.bulletConsumption(new Autofire()), 10);
 });
+// ---- SOF-45 alone: the full rounds-per-shot flags (bulletsSingle / bulletsAutofire / bulletsCharged) ----
+const fl = (o) => ({ world: o });
+const tech = { isTechWeapon: true };
+await test("[alone] unset flags = CPR defaults: single 1, aimed 1, autofire 10, suppressive 10, charged tech weapon 1", () => {
+  const w = mk({ flags: fl({ ...tech, isCharged: true }) });
+  assert.equal(w.bulletConsumption(new Single()), 1);
+  assert.equal(w.bulletConsumption(new Aimed()), 1);
+  assert.equal(w.bulletConsumption(new Autofire()), 10);
+  assert.equal(w.bulletConsumption(new Suppressive()), 10);
+});
+await test("[alone] bulletsSingle applies to single AND aimed shots, not to Autofire / Suppressive", () => {
+  for (const n of [2, 3, 5, 10, 25]) {
+    const w = mk({ flags: fl({ bulletsSingle: n }) });
+    assert.equal(w.bulletConsumption(new Single()), n, `single ${n}`);
+    assert.equal(w.bulletConsumption(new Aimed()), n, `aimed ${n}`);
+    assert.equal(w.bulletConsumption(new Autofire()), 10);
+    assert.equal(w.bulletConsumption(new Suppressive()), 10);
+  }
+});
+await test("[alone] bulletsAutofire = 1 is honoured for Autofire and Suppressive (not mistaken for a single shot)", () => {
+  const w = mk({ flags: fl({ bulletsAutofire: 1, bulletsSingle: 3 }) });
+  assert.equal(w.bulletConsumption(new Autofire()), 1);
+  assert.equal(w.bulletConsumption(new Suppressive()), 1);
+  assert.equal(w.bulletConsumption(new Single()), 3);
+});
+await test("[alone] bulletsSingle = 10 does not turn single shots into Autofire (and the reverse)", () => {
+  const w = mk({ flags: fl({ bulletsSingle: 10, bulletsAutofire: 6 }) });
+  assert.equal(w.bulletConsumption(new Single()), 10);
+  assert.equal(w.bulletConsumption(new Autofire()), 6);
+});
+await test("[alone] charged: Tech weapon + Charged on uses bulletsCharged; falls back to bulletsSingle, then CPR's 1", () => {
+  const on = { ...tech, isCharged: true };
+  assert.equal(mk({ flags: fl({ ...on, bulletsCharged: 5, bulletsSingle: 2 }) }).bulletConsumption(new Single()), 5);
+  assert.equal(mk({ flags: fl({ ...on, bulletsCharged: 5, bulletsSingle: 2 }) }).bulletConsumption(new Aimed()), 5);
+  assert.equal(mk({ flags: fl({ ...on, bulletsSingle: 2 }) }).bulletConsumption(new Single()), 2);
+  assert.equal(mk({ flags: fl(on) }).bulletConsumption(new Single()), 1);
+});
+await test("[alone] charged flag is ignored unless the weapon has the Tech rebuild flag AND Charged is on", () => {
+  const f = { bulletsCharged: 5, bulletsSingle: 2 };
+  assert.equal(mk({ flags: fl({ ...f, isCharged: true }) }).bulletConsumption(new Single()), 2, "Charged on but no Tech flag");
+  assert.equal(mk({ flags: fl({ ...f, ...tech }) }).bulletConsumption(new Single()), 2, "Tech flag but not charged");
+  assert.equal(mk({ flags: fl({ ...f, ...tech, isCharged: false }) }).bulletConsumption(new Single()), 2);
+});
+await test("[alone] charged does not touch Autofire / Suppressive", () => {
+  const w = mk({ flags: fl({ ...tech, isCharged: true, bulletsCharged: 5, bulletsAutofire: 6 }) });
+  assert.equal(w.bulletConsumption(new Autofire()), 6);
+  assert.equal(w.bulletConsumption(new Suppressive()), 6);
+  const x = mk({ flags: fl({ ...tech, isCharged: true, bulletsCharged: 5 }) });
+  assert.equal(x.bulletConsumption(new Autofire()), 10);
+});
+await test("[alone] invalid / empty values count as unset (CPR defaults)", () => {
+  for (const bad of ["x", "", null, 0, -3, NaN]) {
+    const w = mk({ flags: fl({ ...tech, isCharged: true, bulletsSingle: bad, bulletsCharged: bad, bulletsAutofire: bad }) });
+    assert.equal(w.bulletConsumption(new Single()), 1, String(bad));
+    assert.equal(w.bulletConsumption(new Autofire()), 10, String(bad));
+  }
+  assert.equal(mk({ flags: fl({ bulletsSingle: "3" }) }).bulletConsumption(new Single()), 3, "numeric string");
+  assert.equal(mk({ flags: fl({ bulletsSingle: 2.9 }) }).bulletConsumption(new Single()), 2, "floored like CPR Hooks");
+  assert.equal(parseCount("4"), 4); assert.equal(parseCount(0), null); assert.equal(parseCount(undefined), null);
+});
+await test("[alone] Control Group precedence is unchanged: bulletsAutofire wins, else 4, else 10; single flag does not affect it", () => {
+  const inst = () => [upgrade(), slug()];
+  assert.equal(mk({ installedItems: inst(), flags: fl({ bulletsSingle: 3 }) }).bulletConsumption(new Autofire()), 4);
+  assert.equal(mk({ installedItems: inst(), flags: fl({ bulletsSingle: 3 }) }).bulletConsumption(new Suppressive()), 4);
+  assert.equal(mk({ installedItems: inst(), flags: fl({ bulletsAutofire: 7 }) }).bulletConsumption(new Autofire()), 7);
+  assert.equal(mk({ installedItems: inst(), flags: fl({ bulletsAutofire: 7 }) }).bulletConsumption(new Suppressive()), 7);
+  assert.equal(mk({ installedItems: inst(), flags: fl({ bulletsAutofire: 1 }) }).bulletConsumption(new Autofire()), 1);
+  assert.equal(mk({ installedItems: [slug()] }).bulletConsumption(new Autofire()), 10);
+});
+await test("[alone] single / aimed shots with a Control Group weapon: bulletsSingle only, the group's 4 never applies", () => {
+  const w = mk({ installedItems: [upgrade(), shell()], flags: fl({ bulletsSingle: 2 }) });
+  assert.equal(w.bulletConsumption(new Single()), 2);
+  assert.equal(w.bulletConsumption(new Aimed()), 2);
+  assert.equal(mk({ installedItems: [upgrade(), shell()] }).bulletConsumption(new Single()), 1);
+});
+await test("[alone] ammo check follows the flags: hasAmmo single / autofire / charged", () => {
+  assert.equal(mk({ magazine: 2, flags: fl({ bulletsSingle: 3 }) }).hasAmmo(new Single()), false);
+  assert.equal(mk({ magazine: 3, flags: fl({ bulletsSingle: 3 }) }).hasAmmo(new Single()), true);
+  assert.equal(mk({ magazine: 3, flags: fl({ bulletsSingle: 3 }) }).hasAmmo(new Aimed()), true);
+  assert.equal(mk({ magazine: 5, flags: fl({ bulletsAutofire: 6 }) }).hasAmmo(new Autofire()), false);
+  assert.equal(mk({ magazine: 6, flags: fl({ bulletsAutofire: 6 }) }).hasAmmo(new Suppressive()), true);
+  assert.equal(mk({ magazine: 4, flags: fl({ ...tech, isCharged: true, bulletsCharged: 5 }) }).hasAmmo(new Single()), false);
+  assert.equal(mk({ magazine: 5, flags: fl({ ...tech, isCharged: true, bulletsCharged: 5 }) }).hasAmmo(new Single()), true);
+  assert.equal(mk({ magazine: 1, flags: fl({ ...tech, bulletsCharged: 5 }) }).hasAmmo(new Single()), true, "not charged: stock 1");
+});
+await test("[alone] dischargeItem takes the flag amount from the magazine and clamps at 0 (single, autofire, charged)", async () => {
+  const w = mk({ magazine: 20, flags: fl({ bulletsSingle: 3, bulletsAutofire: 6 }) });
+  await w.dischargeItem(new Single()); assert.equal(w.system.magazine.value, 17);
+  await w.dischargeItem(new Aimed()); assert.equal(w.system.magazine.value, 14);
+  await w.dischargeItem(new Autofire()); assert.equal(w.system.magazine.value, 8);
+  await w.dischargeItem(new Suppressive()); assert.equal(w.system.magazine.value, 2);
+  await w.dischargeItem(new Single()); assert.equal(w.system.magazine.value, 0);
+  const c = mk({ magazine: 12, flags: fl({ ...tech, isCharged: true, bulletsCharged: 5 }) });
+  await c.dischargeItem(new Single()); assert.equal(c.system.magazine.value, 7);
+});
+await test("[alone] flags are read live (changing a flag or the Charged toggle takes effect without re-preparing)", () => {
+  const w = mk({ flags: fl({ ...tech, bulletsSingle: 2, bulletsCharged: 5 }) });
+  assert.equal(w.bulletConsumption(new Single()), 2);
+  w.flags.world.isCharged = true; assert.equal(w.bulletConsumption(new Single()), 5);
+  w.flags.world.isCharged = false; assert.equal(w.bulletConsumption(new Single()), 2);
+  delete w.flags.world.bulletsSingle; assert.equal(w.bulletConsumption(new Single()), 1);
+});
+await test("[alone] only CPR's own figures are replaced (1 for non-autofire, 10 for autofire); other numbers and non-weapons are left alone", () => {
+  const w = mk({ flags: fl({ bulletsSingle: 3, bulletsAutofire: 6 }) });
+  assert.equal(roundsFor(w, 7, new Single(), { hooks: false }), 7);
+  assert.equal(roundsFor(w, 1, new Autofire(), { hooks: false }), 1, "an Autofire roll that another module set to 1");
+  assert.equal(roundsFor({ type: "armor", getFlag: () => 9 }, 1, new Single()), 1);
+  assert.equal(hooksRoundsActive(w), false);
+});
 await test("hasControlGroupWithShotgunAmmo helper", () => {
   assert.equal(hasControlGroupWithShotgunAmmo(mk({ installedItems: [upgrade(), slug()] })), true);
   assert.equal(hasControlGroupWithShotgunAmmo(mk({ installedItems: [slug()] })), false);
@@ -265,6 +374,61 @@ if (fs.existsSync(HOOKS_SRC)) {
       const w = mk2({ installedItems: [upgrade(), slug()], flags: { world: { isTechWeapon: true, isCharged: true, bulletsCharged: 5 } } });
       assert.equal(w.bulletConsumption(new Single()), 5);
       assert.equal(w.bulletConsumption(new Autofire()), 4);
+    });
+    await test(`[${label}] SOF-45 sees CPR Hooks' wrap and defers the flag numbers (hooksRoundsActive)`, () => {
+      assert.equal(hooksRoundsActive(mk2({ flags: { world: { bulletsSingle: 3 } } })), true);
+    });
+    await test(`[${label}] nothing counted twice: every flag combination matches CPR Hooks alone (Control Group aside)`, () => {
+      class HooksOnly extends StubItem {}
+      const ref = hooks.install({ itemProto: HooksOnly.prototype, log: { warn() {} } });
+      const rolls = [["single", Single], ["aimed", Aimed], ["autofire", Autofire], ["suppressive", Suppressive]];
+      const vals = [undefined, 1, 2, 3, 4, 10, 20, "x"];
+      let n = 0;
+      for (const single of vals) for (const af of vals) for (const ch of vals) for (const isTech of [false, true]) for (const isCh of [false, true]) {
+        const flags = { world: { ...(isTech ? { isTechWeapon: true } : {}), ...(isCh ? { isCharged: true } : {}),
+          ...(single !== undefined ? { bulletsSingle: single } : {}), ...(af !== undefined ? { bulletsAutofire: af } : {}),
+          ...(ch !== undefined ? { bulletsCharged: ch } : {}) } };
+        const both = mk2({ flags }), alone = new HooksOnly({ flags });
+        for (const [name, R] of rolls) {
+          assert.equal(both.bulletConsumption(new R()), alone.bulletConsumption(new R()), `${name} ${JSON.stringify(flags.world)}`);
+          assert.equal(both.hasAmmo(new R()), alone.hasAmmo(new R()), `hasAmmo ${name}`);
+          n += 1;
+        }
+      }
+      assert.ok(n > 5000);
+      ref.uninstall();
+    });
+    await test(`[${label}] traps: bulletsSingle=10 stays a single shot, bulletsAutofire=1 stays autofire, charged=10 / =1 not re-read`, () => {
+      const a = mk2({ flags: { world: { bulletsSingle: 10, bulletsAutofire: 6 } } });
+      assert.equal(a.bulletConsumption(new Single()), 10);
+      assert.equal(a.bulletConsumption(new Autofire()), 6);
+      const b = mk2({ flags: { world: { bulletsSingle: 3, bulletsAutofire: 1 } } });
+      assert.equal(b.bulletConsumption(new Single()), 3);
+      assert.equal(b.bulletConsumption(new Autofire()), 1);
+      assert.equal(b.bulletConsumption(new Suppressive()), 1);
+      const c = mk2({ flags: { world: { isTechWeapon: true, isCharged: true, bulletsCharged: 10, bulletsSingle: 2, bulletsAutofire: 4 } } });
+      assert.equal(c.bulletConsumption(new Single()), 10);
+      assert.equal(c.bulletConsumption(new Autofire()), 4);
+      const d = mk2({ installedItems: [upgrade(), slug()], flags: { world: { bulletsAutofire: 1 } } });
+      assert.equal(d.bulletConsumption(new Autofire()), 1, "flag 1 wins over the Control Group's 4");
+    });
+    await test(`[${label}] single / aimed / charged / autofire / suppressive amounts, ammo check and magazine decrement`, async () => {
+      const w = mk2({ magazine: 30, installedItems: [upgrade(), slug()],
+        flags: { world: { isTechWeapon: true, bulletsSingle: 2, bulletsCharged: 5 } } });
+      assert.equal(w.hasAmmo(new Single()), true);
+      await w.dischargeItem(new Single()); assert.equal(w.system.magazine.value, 28);
+      await w.dischargeItem(new Aimed()); assert.equal(w.system.magazine.value, 26);
+      w.flags.world.isCharged = true;
+      await w.dischargeItem(new Single()); assert.equal(w.system.magazine.value, 21);
+      w.flags.world.isCharged = false;
+      await w.dischargeItem(new Autofire()); assert.equal(w.system.magazine.value, 17, "Control Group 4");
+      await w.dischargeItem(new Suppressive()); assert.equal(w.system.magazine.value, 13);
+      w.flags.world.bulletsAutofire = 6;
+      await w.dischargeItem(new Autofire()); assert.equal(w.system.magazine.value, 7);
+      assert.equal(w.hasAmmo(new Suppressive()), true);
+      await w.dischargeItem(new Suppressive()); assert.equal(w.system.magazine.value, 1);
+      assert.equal(w.hasAmmo(new Autofire()), false);
+      assert.equal(w.hasAmmo(new Single()), false, "2 per single shot, 1 left");
     });
     await test(`[${label}] repeated prepares keep the composition stable`, () => {
       const w = mk2({ installedItems: [upgrade(), slug()], flags: { world: { bulletsAutofire: 6 } } });
