@@ -1,4 +1,4 @@
-import { FLAG_SCOPE, logError, resolveActor, resolveSpeakerActor, findWeaponsByTitle, isDamageRollCard } from "./shared.js";
+import { FLAG_SCOPE, logError, resolveActor, resolveSpeakerActor, findWeaponsByTitle, isDamageRollCard, toJQuery, readD6Results } from "./shared.js";
 
 console.log("Sanctum Ammo Hooks 2.2 | Loading...");
 
@@ -23,13 +23,15 @@ if (!window._ammoHookProcessed) window._ammoHookProcessed = new WeakMap();
 if (!window._sanctumProcessed) window._sanctumProcessed = new Set();
 if (!window._explosiveProcessed) window._explosiveProcessed = new Set();
 
-function getDiceValues(content) {
+function getDiceValues(content, message) {
   const values = [];
   const regex = /d6_(\d)(_preem)?\.svg/g;
   let match;
   while ((match = regex.exec(content)) !== null) {
     values.push(parseInt(match[1]));
   }
+  // CPR 0.93 (V13): no dice images; the native roll is on the message
+  if (values.length === 0 && message?.rolls?.length) values.push(...readD6Results(message, ""));
   if (values.length === 0) {
     const numbers = [...content.matchAll(/>([1-6])</g)].map(m => parseInt(m[1]));
     if (numbers.length >= 3) values.push(...numbers.slice(0, 6));
@@ -268,7 +270,8 @@ window._explosiveCritHookId = Hooks.on("createChatMessage", async (message) => {
 
     if (!isExplosiveByText && !isExplosiveByItem) return;
 
-    const dice = [...content.matchAll(/d6_(\d)(_preem)?\.svg/g)].map(m => Number(m[1]));
+    // CPR 0.92.4: dice images; CPR 0.93: the native roll on the message
+    const dice = readD6Results(message, content);
     if (!dice.length) return;
 
     const sixes = dice.filter(v => v === 6).length;
@@ -307,7 +310,9 @@ window._explosiveCritHookId = Hooks.on("createChatMessage", async (message) => {
 // TO-HIT MODIFIERS
 // ============================================================
 
-window._highPrecisionHookId = Hooks.on("renderCPRRollDialog", (app, html) => {
+window._highPrecisionHookId = Hooks.on("renderCPRRollDialog", (app, rawHtml) => {
+  // V12: jQuery; V13 (CPR 0.93 CPRRollDialog is an ApplicationV2): HTMLElement
+  const html = toJQuery(rawHtml);
   if (!window._ammoHookProcessed) window._ammoHookProcessed = new WeakMap();
   if (window._ammoHookProcessed.has(app)) return;
   window._ammoHookProcessed.set(app, true);
@@ -479,7 +484,7 @@ window._ammoReminderHookId = Hooks.on("createChatMessage", (message) => {
   if (c.includes("hyper expansive")) kinds.add("hyperexpansive");
   if (c.includes("hollow point") || c.includes("serrated")) kinds.add("hollowpoint");
 
-  const dice = getDiceValues(content);
+  const dice = getDiceValues(content, message);
   const crit = dice.filter(v => v === 6).length >= 2;
   const post = (title, text) => ChatMessage.create({ speaker: message.speaker, content: reminderCard(title, text) }, { chatBubble: false });
 

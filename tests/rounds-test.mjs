@@ -42,7 +42,10 @@ const Single = b2, Aimed = c3, Autofire = d4, Suppressive = e5;
 // CPR's bulletConsumption is written against CPRRolls.CPRAutofireRoll / CPRSuppressiveFireRoll
 const CPRRolls = { CPRAutofireRoll: Autofire, CPRSuppressiveFireRoll: Suppressive };
 const LOGGER = { debug() {} };
-const attach = new Function("CPRRolls", "LOGGER", `return function loadMixins() { ${bulletSrc}\n${hasAmmoSrc}\n${dischargeSrc} };`)(CPRRolls, LOGGER);
+// CPR 0.93 (CPR_SRC=<0.93 src/modules>): dischargeItem spends through setWeaponAmmo (Math.clamp + item.update).
+const setAmmoSrc = loadableSrc.includes("this.setWeaponAmmo = function setWeaponAmmo(") ? extract(loadableSrc, "this.setWeaponAmmo = function setWeaponAmmo(") : "";
+Math.clamp ??= (n, min, max) => Math.min(Math.max(n, min), max); // Foundry's Math.clamp
+const attach = new Function("CPRRolls", "LOGGER", `return function loadMixins() { ${bulletSrc}\n${hasAmmoSrc}\n${dischargeSrc}\n${setAmmoSrc} };`)(CPRRolls, LOGGER);
 
 class StubItem {
   constructor({ type = "weapon", name = "Shotgun", magazine = 20, flags = {}, installedItems = [], actor } = {}) {
@@ -54,6 +57,8 @@ class StubItem {
     this.prepareDerivedData();
   }
   prepareDerivedData() { this.loadMixins(); }
+  getMagazineCapacity() { return this.system.magazine.max; }
+  async update(data) { if ("system.magazine.value" in data) this.system.magazine.value = data["system.magazine.value"]; return this; }
   loadMixins() { attach.call(this); }
   getFlag(s, k) { return this.flags[s]?.[k]; }
 }
