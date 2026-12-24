@@ -30,6 +30,8 @@
 // in either install order. It only adds the Control Group's 4, and only where no bulletsAutofire flag is set.
 // Without CPR Hooks this module applies the flags itself.
 
+import { patchDamage } from "./chargeddamage.js";
+
 export const FLAG_SCOPE = "world";
 export const AUTOFIRE_FLAG = "bulletsAutofire";
 export const FLAG = { single: "bulletsSingle", autofire: "bulletsAutofire", charged: "bulletsCharged" };
@@ -129,6 +131,8 @@ function unwrap(fn) {
 }
 
 function patchItem(item, log) {
+  // Charged damage for Tech weapons rides on the same loadMixins patch (scripts/chargeddamage.js).
+  try { patchDamage(item, log); } catch (e) { log.warn?.("Sanctum SOF-45 | charged damage patch failed", e); }
   if (item?.type !== "weapon" || typeof item.bulletConsumption !== "function" || item.bulletConsumption[WRAP_MARK]) return;
   const orig = unwrap(item.bulletConsumption);
   const wrapped = function sanctumSof45BulletConsumption(cprRoll, ...rest) {
@@ -179,13 +183,56 @@ export function findLoadMixinsOwners(items, fallbackProtos = []) {
   return [...owners];
 }
 
+// When libWrapper is active, loadMixins is wrapped through it instead of being replaced directly.
+// Replacing it directly after another module (e.g. Pneuma's Combat Tools) wrapped it with libWrapper makes
+// libWrapper report "non-libWrapper wrapping" and can drop the other module's wrapper.
+const LIBWRAPPER_MODULE = "sanctum-sof45";
+const libWrapped = new WeakSet();   // prototypes this module wrapped through libWrapper
+const libTargets = new WeakMap();   // prototype -> key under globalThis._sanctumSof45RoundsTargets.targets
+
+// libWrapper registers by a global path string, so the prototype is exposed on a global object (same approach
+// Pneuma's Combat Tools uses). If that prototype already carries a libWrapper wrapper registered under another
+// path, libWrapper finds it on the property itself and adds to the same chain.
+function libWrapperTargetPath(proto) {
+  const ns = (globalThis._sanctumSof45RoundsTargets ??= { targets: {} });
+  let key = libTargets.get(proto);
+  if (!key) {
+    key = `t${Object.keys(ns.targets).length}`;
+    ns.targets[key] = proto;
+    libTargets.set(proto, key);
+  }
+  return `_sanctumSof45RoundsTargets.targets.${key}.loadMixins`;
+}
+
 function wrapLoadMixins(proto, log) {
   const origLoad = proto.loadMixins;
-  if (typeof origLoad !== "function" || origLoad[WRAP_MARK]) return null;
-  const wrappedLoad = function sanctumSof45LoadMixins(...args) {
-    const result = origLoad.apply(this, args);
+  if (typeof origLoad !== "function" || origLoad[WRAP_MARK] || libWrapped.has(proto)) return null;
+
+  const patch = function (result) {
     try { patchItem(this, log); } catch (e) { log.warn?.("Sanctum SOF-45 | rounds patch failed", e); }
     return result;
+  };
+
+  const lw = globalThis.libWrapper;
+  if (typeof lw?.register === "function") {
+    try {
+      const id = lw.register(LIBWRAPPER_MODULE, libWrapperTargetPath(proto), function sanctumSof45LoadMixins(wrapped, ...args) {
+        const result = wrapped.apply(this, args);
+        return patch.call(this, result);
+      }, lw.WRAPPER ?? "WRAPPER");
+      libWrapped.add(proto);
+      return () => {
+        libWrapped.delete(proto);
+        try { lw.unregister(LIBWRAPPER_MODULE, id); } catch (e) { log.warn?.("Sanctum SOF-45 | could not unregister rounds wrapper", e); }
+      };
+    } catch (e) {
+      log.warn?.("Sanctum SOF-45 | libWrapper registration failed, wrapping loadMixins directly", e);
+    }
+  }
+
+  const wrappedLoad = function sanctumSof45LoadMixins(...args) {
+    const result = origLoad.apply(this, args);
+    return patch.call(this, result);
   };
   Object.defineProperty(wrappedLoad, WRAP_MARK, { value: true });
   proto.loadMixins = wrappedLoad;
